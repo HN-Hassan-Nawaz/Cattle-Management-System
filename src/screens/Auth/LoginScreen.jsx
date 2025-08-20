@@ -17,7 +17,7 @@ import axios from 'axios';
 import Toast from 'react-native-toast-message';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const API_BASE = 'http://10.10.3.151:5000';
+const API_BASE = 'https://cattle-backend-cuoo.vercel.app';
 
 const GREEN = '#2e7d32';
 const BG = '#f4f6f5';

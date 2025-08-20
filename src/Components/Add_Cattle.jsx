@@ -20,7 +20,7 @@ const ORANGE = '#ffa000';
 
 const BREEDS = ['Ayrshire', 'Friesian', 'Guernsey', 'Jersey'];
 
-const API_BASE = 'http://10.10.3.151:5000';
+const API_BASE = 'https://cattle-backend-cuoo.vercel.app';
 
 export default function Add_Cattle({ navigation, route }) {
     const insets = useSafeAreaInsets();

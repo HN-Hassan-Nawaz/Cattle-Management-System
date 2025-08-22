@@ -1,13 +1,16 @@
+// src/screens/Reports/ReportsScreen.js
 import React, { useCallback, useEffect, useState } from 'react';
 import {
     SafeAreaView, View, Text, StyleSheet, TouchableOpacity, StatusBar,
-    FlatList, Platform, Modal, ScrollView,
+    FlatList, Platform, Modal, ScrollView, ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import Toast from 'react-native-toast-message';
 import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Print from 'expo-print';
+import * as Sharing from 'expo-sharing';
 
 let DateTimePicker = null;
 try { DateTimePicker = require('@react-native-community/datetimepicker').default; } catch (_) { }
@@ -15,9 +18,10 @@ try { DateTimePicker = require('@react-native-community/datetimepicker').default
 const GREEN = '#2e7d32';
 const AMBER = '#ffb300';
 const GRAY = '#666';
+
 const API_BASE = 'https://cattle-backend-rouge.vercel.app';
 
-/* date helpers */
+// ---------- date & formatting helpers ----------
 const toLocalYMD = (date) => {
     const d = new Date(date);
     const off = d.getTimezoneOffset() * 60000;
@@ -41,6 +45,63 @@ const monthName = (ym) => {
 };
 const money = (n) => `Rs ${Number(n || 0).toFixed(2)}`;
 
+// ---------- PDF helpers ----------
+const reportTitle = (type, from, to, label) =>
+    `Milk Report — ${type.toUpperCase()} (${from} → ${to}) — ${label}`;
+
+const rowsFor = (type, data) => {
+    if (type === 'daily') {
+        return data.map(r => [r.localDate, r.sold || 0, Number(r.revenue || 0).toFixed(2)]);
+    }
+    if (type === 'weekly') {
+        return data.map(r => [r.weekLabel, `${r.rangeFrom} – ${r.rangeTo}`, r.sold || 0, Number(r.revenue || 0).toFixed(2)]);
+    }
+    // monthly
+    return data.map(r => [r.month, r.sold || 0, Number(r.revenue || 0).toFixed(2)]);
+};
+
+const htmlTemplate = ({ type, from, to, label, summary, headings, rows }) => `
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<title>${reportTitle(type, from, to, label)}</title>
+<style>
+  body { font-family: -apple-system, Roboto, Arial, sans-serif; padding: 24px; color: #222; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  .muted { color:#666; margin-bottom: 16px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { border: 1px solid #ddd; padding: 8px; font-size: 12px; }
+  th { background: #f4f6f5; text-align: left; }
+  .grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; margin-top: 8px;}
+  .tile { border:1px solid #eee; padding:10px; border-radius:6px;}
+  .label { font-weight:600; color:#444;}
+  .val { font-weight:800; }
+</style>
+</head>
+<body>
+  <h1>${reportTitle(type, from, to, label)}</h1>
+  <div class="muted">${new Date().toLocaleString()}</div>
+
+  <div class="grid">
+    <div class="tile"><div class="label">Produced</div><div class="val">${summary.produced} L</div></div>
+    <div class="tile"><div class="label">Sold</div><div class="val">${summary.sold} L</div></div>
+    <div class="tile"><div class="label">Remaining</div><div class="val">${summary.remaining} L</div></div>
+    <div class="tile"><div class="label">Revenue</div><div class="val">Rs ${Number(summary.revenue || 0).toFixed(2)}</div></div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>${headings.map(h => `<th>${h}</th>`).join('')}</tr>
+    </thead>
+    <tbody>
+      ${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}
+    </tbody>
+  </table>
+</body>
+</html>
+`;
+
 export default function ReportsScreen({ navigation }) {
     const insets = useSafeAreaInsets();
 
@@ -53,9 +114,9 @@ export default function ReportsScreen({ navigation }) {
     const [showFromPicker, setShowFromPicker] = useState(false);
     const [showToPicker, setShowToPicker] = useState(false);
 
-    const [daily, setDaily] = useState([]);     // [{ localDate, sold, revenue }]
-    const [weekly, setWeekly] = useState([]);   // [{ isoYear, isoWeek, weekLabel, rangeFrom, rangeTo, sold, revenue }]
-    const [monthly, setMonthly] = useState([]); // [{ month, sold, revenue }]
+    const [daily, setDaily] = useState([]);
+    const [weekly, setWeekly] = useState([]);
+    const [monthly, setMonthly] = useState([]);
     const [summary, setSummary] = useState({ produced: 0, sold: 0, remaining: 0, revenue: 0 });
 
     const [loading, setLoading] = useState(false);
@@ -72,7 +133,6 @@ export default function ReportsScreen({ navigation }) {
             const headers = await tokenHeaders();
             const { data } = await axios.get(`${API_BASE}/api/cattle`, { headers, params: { limit: 500 } });
             const list = Array.isArray(data?.data) ? data.data : [];
-            // sort for stable, correct labels
             list.sort((a, b) => {
                 const t = String(a.tagNo || '').localeCompare(String(b.tagNo || ''));
                 return t !== 0 ? t : String(a.name || '').localeCompare(String(b.name || ''));
@@ -92,7 +152,6 @@ export default function ReportsScreen({ navigation }) {
             const params = { from: fromDate, to: toDate };
             if (selected) params.cattleId = selected._id;
 
-            // 1) Revenue (from saved pricePerLiter)
             const [dRes, wRes, mRes] = await Promise.all([
                 axios.get(`${API_BASE}/api/milk/stats/revenue-daily`, { headers, params }),
                 axios.get(`${API_BASE}/api/milk/stats/revenue-weekly`, { headers, params }),
@@ -103,36 +162,29 @@ export default function ReportsScreen({ navigation }) {
             const w = Array.isArray(wRes?.data?.data) ? wRes.data.data : [];
             const m = Array.isArray(mRes?.data?.data) ? mRes.data.data : [];
 
-            setDaily(d);
-            setWeekly(w);
-            setMonthly(m);
+            setDaily(d); setWeekly(w); setMonthly(m);
 
             const revenueSum = d.reduce((acc, r) => acc + (r.revenue || 0), 0);
 
-            // 2) Liters summary (Produced/Sold/Remaining) — correct calculation
+            // liters summary
             let produced = 0, sold = 0;
             if (selected) {
-                // single cattle
                 const { data } = await axios.get(`${API_BASE}/api/milk/stats/summary`, {
-                    headers,
-                    params: { cattleId: selected._id, from: fromDate, to: toDate },
+                    headers, params: { cattleId: selected._id, from: fromDate, to: toDate },
                 });
                 const s = data?.data || {};
                 produced = Number(s.producedTotal || 0);
                 sold = Number(s.soldTotal || 0);
             } else {
-                // all cattle → aggregate per-cattle summary
                 const { data } = await axios.get(`${API_BASE}/api/milk/stats/summary-by-cattle`, {
-                    headers,
-                    params: { from: fromDate, to: toDate },
+                    headers, params: { from: fromDate, to: toDate },
                 });
                 const rows = Array.isArray(data?.data) ? data.data : [];
                 produced = rows.reduce((a, r) => a + (r.producedTotal || 0), 0);
                 sold = rows.reduce((a, r) => a + (r.soldTotal || 0), 0);
             }
-            const remaining = produced - sold;
 
-            setSummary({ produced, sold, remaining, revenue: revenueSum });
+            setSummary({ produced, sold, remaining: produced - sold, revenue: revenueSum });
         } catch (err) {
             Toast.show({ type: 'error', text1: 'Failed to load reports', text2: err?.response?.data?.message || err?.message });
         } finally {
@@ -145,6 +197,82 @@ export default function ReportsScreen({ navigation }) {
     const setToday = () => { const d = todayYMD(); setFromDate(d); setToDate(d); };
     const setThisWeek = () => { setFromDate(startOfWeekYMD()); setToDate(todayYMD()); };
     const setThisMonth = () => { setFromDate(startOfMonthYMD()); setToDate(todayYMD()); };
+
+    // --------- Download handler (web: jsPDF, native: expo-print) ----------
+    const downloadReport = async (type) => {
+        if (loading) return;
+
+        // choose dataset + headings
+        let data = daily, headings = ['Date', 'Sold (L)', 'Revenue (Rs)'];
+        if (type === 'weekly') {
+            data = weekly;
+            headings = ['Week', 'Range', 'Sold (L)', 'Revenue (Rs)'];
+        } else if (type === 'monthly') {
+            data = monthly;
+            headings = ['Month', 'Sold (L)', 'Revenue (Rs)'];
+        }
+
+        const label = selected
+            ? `${String(selected.tagNo || '').trim()} · ${String(selected.name || '').trim()}`
+            : 'All cattle';
+
+        const filename = `report_${type}_${fromDate}_to_${toDate}.pdf`;
+
+        if (Platform.OS === 'web') {
+            // Lazy-require on web to avoid native bundling issues
+            const { jsPDF } = require('jspdf');
+            const autoTable = require('jspdf-autotable');
+
+            try {
+                const doc = new jsPDF();
+                doc.setFontSize(12);
+                doc.text(reportTitle(type, fromDate, toDate, label), 14, 16);
+
+                // summary table
+                autoTable.default(doc, {
+                    startY: 22,
+                    head: [['Produced (L)', 'Sold (L)', 'Remaining (L)', 'Revenue (Rs)']],
+                    body: [[summary.produced, summary.sold, summary.remaining, Number(summary.revenue || 0).toFixed(2)]],
+                    styles: { fontSize: 10 },
+                    headStyles: { fillColor: [240, 246, 245] },
+                    theme: 'grid',
+                });
+
+                // data table
+                autoTable.default(doc, {
+                    startY: doc.lastAutoTable.finalY + 8,
+                    head: [headings],
+                    body: rowsFor(type, data),
+                    styles: { fontSize: 10 },
+                    headStyles: { fillColor: [240, 246, 245] },
+                    theme: 'grid',
+                });
+
+                doc.save(filename);
+                Toast.show({ type: 'success', text1: 'PDF downloaded' });
+            } catch (e) {
+                Toast.show({ type: 'error', text1: 'PDF error', text2: e?.message || 'Failed to create PDF' });
+            }
+            return;
+        }
+
+        // Native: create from HTML and share
+        try {
+            const html = htmlTemplate({
+                type,
+                from: fromDate,
+                to: toDate,
+                label,
+                summary,
+                headings,
+                rows: rowsFor(type, data),
+            });
+            const { uri } = await Print.printToFileAsync({ html });
+            await Sharing.shareAsync(uri, { UTI: 'com.adobe.pdf', mimeType: 'application/pdf' });
+        } catch (e) {
+            Toast.show({ type: 'error', text1: 'PDF error', text2: e?.message || 'Failed to create PDF' });
+        }
+    };
 
     const renderDaily = ({ item }) => (
         <View style={styles.row}>
@@ -180,6 +308,7 @@ export default function ReportsScreen({ navigation }) {
     return (
         <SafeAreaView style={styles.safe}>
             <StatusBar barStyle="light-content" backgroundColor={GREEN} />
+
             <View style={styles.appBar}>
                 <View style={styles.topLine} />
                 <View style={styles.appBarRow}>
@@ -257,41 +386,71 @@ export default function ReportsScreen({ navigation }) {
 
                 {/* Daily */}
                 <View style={styles.card}>
-                    <Text style={styles.sectionTitle}>Daily Revenue</Text>
+                    <View style={styles.cardHead}>
+                        <Text style={styles.sectionTitle}>Daily Revenue</Text>
+                        <TouchableOpacity style={styles.downloadBtn} onPress={() => downloadReport('daily')}>
+                            <Icon name="download" size={16} color="#fff" />
+                            <Text style={styles.downloadText}>Download PDF</Text>
+                        </TouchableOpacity>
+                    </View>
                     <HeaderRow cols={['Date', 'Day', 'Sold', 'Revenue']} />
-                    <FlatList
-                        data={daily}
-                        keyExtractor={(it) => it.localDate}
-                        renderItem={renderDaily}
-                        scrollEnabled={false}
-                        ListEmptyComponent={<Text style={styles.emptySmall}>No daily data</Text>}
-                    />
+                    {loading ? (
+                        <ActivityIndicator style={{ marginTop: 8 }} />
+                    ) : (
+                        <FlatList
+                            data={daily}
+                            keyExtractor={(it) => it.localDate}
+                            renderItem={renderDaily}
+                            scrollEnabled={false}
+                            ListEmptyComponent={<Text style={styles.emptySmall}>No daily data</Text>}
+                        />
+                    )}
                 </View>
 
                 {/* Weekly */}
                 <View style={styles.card}>
-                    <Text style={styles.sectionTitle}>Weekly Revenue</Text>
+                    <View style={styles.cardHead}>
+                        <Text style={styles.sectionTitle}>Weekly Revenue</Text>
+                        <TouchableOpacity style={styles.downloadBtn} onPress={() => downloadReport('weekly')}>
+                            <Icon name="download" size={16} color="#fff" />
+                            <Text style={styles.downloadText}>Download PDF</Text>
+                        </TouchableOpacity>
+                    </View>
                     <HeaderRow cols={['Week', 'Range', 'Sold', 'Revenue']} />
-                    <FlatList
-                        data={weekly}
-                        keyExtractor={(it) => it.weekLabel}
-                        renderItem={renderWeekly}
-                        scrollEnabled={false}
-                        ListEmptyComponent={<Text style={styles.emptySmall}>No weekly data</Text>}
-                    />
+                    {loading ? (
+                        <ActivityIndicator style={{ marginTop: 8 }} />
+                    ) : (
+                        <FlatList
+                            data={weekly}
+                            keyExtractor={(it) => it.weekLabel}
+                            renderItem={renderWeekly}
+                            scrollEnabled={false}
+                            ListEmptyComponent={<Text style={styles.emptySmall}>No weekly data</Text>}
+                        />
+                    )}
                 </View>
 
                 {/* Monthly */}
                 <View style={[styles.card, { marginBottom: 12 }]}>
-                    <Text style={styles.sectionTitle}>Monthly Revenue</Text>
+                    <View style={styles.cardHead}>
+                        <Text style={styles.sectionTitle}>Monthly Revenue</Text>
+                        <TouchableOpacity style={styles.downloadBtn} onPress={() => downloadReport('monthly')}>
+                            <Icon name="download" size={16} color="#fff" />
+                            <Text style={styles.downloadText}>Download PDF</Text>
+                        </TouchableOpacity>
+                    </View>
                     <HeaderRow cols={['Month', 'Name', 'Sold', 'Revenue']} />
-                    <FlatList
-                        data={monthly}
-                        keyExtractor={(it) => it.month}
-                        renderItem={renderMonthly}
-                        scrollEnabled={false}
-                        ListEmptyComponent={<Text style={styles.emptySmall}>No monthly data</Text>}
-                    />
+                    {loading ? (
+                        <ActivityIndicator style={{ marginTop: 8 }} />
+                    ) : (
+                        <FlatList
+                            data={monthly}
+                            keyExtractor={(it) => it.month}
+                            renderItem={renderMonthly}
+                            scrollEnabled={false}
+                            ListEmptyComponent={<Text style={styles.emptySmall}>No monthly data</Text>}
+                        />
+                    )}
                 </View>
             </ScrollView>
 
@@ -389,7 +548,11 @@ const styles = StyleSheet.create({
         borderWidth: 1, borderColor: '#e7e7e7', borderRadius: 10, padding: 12, marginHorizontal: 12, marginBottom: 12,
         backgroundColor: '#fff', elevation: 1, shadowColor: '#000', shadowOpacity: 0.05, shadowOffset: { width: 0, height: 1 }, shadowRadius: 2,
     },
-    sectionTitle: { fontSize: 16, fontWeight: '800', color: GREEN, marginBottom: 6 },
+    cardHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
+    sectionTitle: { fontSize: 16, fontWeight: '800', color: GREEN },
+
+    downloadBtn: { backgroundColor: GREEN, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 6 },
+    downloadText: { color: '#fff', fontWeight: '800' },
 
     summaryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
     summaryTile: { flexGrow: 1, minWidth: '47%', paddingVertical: 10, paddingHorizontal: 10, borderWidth: 1, borderColor: '#eee', borderRadius: 8 },

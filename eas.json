@@ -1,8 +1,7 @@
 {
     "cli": {
         "version": ">= 16.17.3",
-        "appVersionSource": "remote",
-        "prebuild": "expo prebuild --clean --clear-cache --non-interactive"
+        "appVersionSource": "remote"
     },
     "build": {
         "development": {

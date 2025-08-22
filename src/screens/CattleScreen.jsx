@@ -17,7 +17,7 @@ const ORANGE = '#ffa000';
 const RED = '#d32f2f';
 const RESERVED_BOTTOM = 96;
 
-const API_BASE = 'https://cattle-backend-cuoo.vercel.app';
+const API_BASE = 'https://cattle-backend-rouge.vercel.app';
 
 export default function CattleScreen({ navigation }) {
     const insets = useSafeAreaInsets();

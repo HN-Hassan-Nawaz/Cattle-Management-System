@@ -16,7 +16,8 @@ try { DateTimePicker = require('@react-native-community/datetimepicker').default
 const GREEN = '#2e7d32';
 const AMBER = '#ffb300';
 const GRAY = '#666';
-const API_BASE = 'https://cattle-backend-cuoo.vercel.app';
+const API_BASE = 'https://cattle-backend-rouge.vercel.app';
+
 const RESERVED_BOTTOM = 40;
 
 const toLocalYMD = (date) => {

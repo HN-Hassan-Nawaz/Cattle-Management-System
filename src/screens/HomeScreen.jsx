@@ -15,7 +15,7 @@ import Toast from 'react-native-toast-message';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-const API_BASE = 'https://cattle-backend-cuoo.vercel.app';
+const API_BASE = 'https://cattle-backend-rouge.vercel.app';
 
 const GREEN = '#2e7d32';
 const BG = '#f4f6f5';
